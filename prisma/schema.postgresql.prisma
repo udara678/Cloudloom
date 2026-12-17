@@ -1,0 +1,308 @@
+// CLOUDLOOM E-Commerce Database Schema
+// Local Dev: provider = "postgresql" (zero-config local file:./dev.db)
+// Production: switch provider to "postgresql" and point DATABASE_URL to Supabase / Neon
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String         @id @default(cuid())
+  email        String         @unique
+  passwordHash String
+  name         String
+  phone        String?
+  role         String         @default("CUSTOMER") // CUSTOMER | ADMIN
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  addresses    Address[]
+  carts        Cart[]
+  orders       Order[]
+  reviews      Review[]
+  wishlist     WishlistItem[]
+}
+
+model Address {
+  id         String   @id @default(cuid())
+  userId     String
+  label      String   @default("Home")
+  fullName   String
+  line1      String
+  line2      String?
+  city       String
+  state      String?
+  postalCode String
+  country    String   // ISO 2-letter e.g. "US", "LK", "GB"
+  phone      String
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Category {
+  id           String    @id @default(cuid())
+  name         String
+  slug         String    @unique
+  description  String?
+  imageUrl     String?
+  displayOrder Int       @default(0)
+  createdAt    DateTime  @default(now())
+
+  products     Product[]
+}
+
+model Product {
+  id                String            @id @default(cuid())
+  name              String
+  slug              String            @unique
+  subtitle          String
+  description       String
+  fabricSpec        String            // e.g. "100% Organic Cotton French Terry"
+  gsmWeight         Int?              // e.g. 420
+  fitType           String            @default("BOXY") // BOXY | OVERSIZED | RELAXED | TAILORED
+  careInstructions  String
+  modelInfo         String?           // e.g. "Model is 185cm / 6'1\" wearing Size L"
+  sizeGuideKey      String            @default("HOODIE") // HOODIE | TEE | TROUSER | OUTERWEAR | ACCESSORY
+
+  // Dual-market pricing (stored in integer units: USD cents & LKR whole rupees)
+  priceUsdCents     Int
+  compareAtUsdCents Int?
+  priceLkr          Int
+  compareAtLkr      Int?
+
+  badge             String?           // NEW_DROP | BEST_SELLER | LIMITED | SALE
+  isFeatured        Boolean           @default(false)
+  isPublished       Boolean           @default(true)
+  categoryId        String
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  category          Category          @relation(fields: [categoryId], references: [id])
+  images            ProductImage[]
+  variants          ProductVariant[]
+  reviews           Review[]
+  wishlist          WishlistItem[]
+  lookbookHotspots  LookbookHotspot[]
+
+  @@index([categoryId])
+  @@index([isPublished, isFeatured])
+}
+
+model ProductImage {
+  id           String  @id @default(cuid())
+  productId    String
+  url          String
+  alt          String
+  colorName    String? // Associates image with a color swatch
+  position     Int     @default(0)
+  isHoverImage Boolean @default(false)
+
+  product      Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+}
+
+model ProductVariant {
+  id                String             @id @default(cuid())
+  productId         String
+  sku               String             @unique
+  colorName         String
+  colorHex          String
+  size              String             // XS | S | M | L | XL | ONE_SIZE
+  stock             Int                @default(0)
+  lowStockThreshold Int                @default(5)
+
+  product           Product            @relation(fields: [productId], references: [id], onDelete: Cascade)
+  cartItems         CartItem[]
+  orderItems        OrderItem[]
+  backInStockAlerts BackInStockAlert[]
+
+  @@unique([productId, colorName, size])
+  @@index([productId])
+}
+
+model Cart {
+  id           String     @id @default(cuid())
+  sessionToken String     @unique
+  userId       String?
+  currency     String     @default("USD") // USD | LKR
+  couponCode   String?
+  note         String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  user         User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  items        CartItem[]
+
+  @@index([userId])
+}
+
+model CartItem {
+  id        String         @id @default(cuid())
+  cartId    String
+  variantId String
+  quantity  Int            @default(1)
+
+  cart      Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, variantId])
+}
+
+model Coupon {
+  id               String    @id @default(cuid())
+  code             String    @unique
+  description      String
+  discountType     String    // PERCENTAGE | FIXED_USD_CENTS | FIXED_LKR | FREE_SHIPPING
+  value            Int       // e.g. 15 for 15%, or 1500 for $15.00 / Rs. 1500
+  minSpendUsdCents Int       @default(0)
+  minSpendLkr      Int       @default(0)
+  maxUses          Int?
+  usedCount        Int       @default(0)
+  isActive         Boolean   @default(true)
+  expiresAt        DateTime?
+  createdAt        DateTime  @default(now())
+}
+
+model Order {
+  id                  String      @id @default(cuid())
+  orderNumber         String      @unique // e.g. CL-2026-0001
+  userId              String?
+  email               String
+  phone               String?
+  status              String      @default("PENDING") // PENDING | PAID | PROCESSING | SHIPPED | DELIVERED | CANCELLED | REFUNDED
+  paymentProvider     String      // STRIPE | PAYHERE | COD
+  paymentStatus       String      @default("UNPAID") // UNPAID | PAID | FAILED | REFUNDED
+  paymentReference    String?     // Stripe PaymentIntent ID or PayHere Payment ID
+  currency            String      // USD | LKR
+  subtotalAmount      Int         // Minor units (USD cents) or LKR whole rupees
+  discountAmount      Int         @default(0)
+  shippingAmount      Int         @default(0)
+  taxAmount           Int         @default(0)
+  totalAmount         Int
+  shippingMethod      String      @default("STANDARD") // STANDARD | EXPRESS | FREE_EXPRESS
+  shippingAddressJson String      // JSON snapshot of shipping address at order time
+  trackingNumber      String?
+  trackingCarrier     String?
+  couponCode          String?
+  note                String?
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  user                User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  items               OrderItem[]
+
+  @@index([userId])
+  @@index([email])
+  @@index([status])
+}
+
+model OrderItem {
+  id              String          @id @default(cuid())
+  orderId         String
+  variantId       String?
+  productName     String
+  variantLabel    String          // e.g. "Obsidian Black / L"
+  sku             String
+  imageUrl        String
+  unitPriceAmount Int
+  quantity        Int
+
+  order           Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant         ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+}
+
+model WebhookEvent {
+  id              String   @id @default(cuid())
+  provider        String   // STRIPE | PAYHERE
+  externalEventId String   @unique
+  eventType       String
+  processedAt     DateTime @default(now())
+}
+
+model Review {
+  id               String   @id @default(cuid())
+  productId        String
+  userId           String?
+  authorName       String
+  rating           Int      // 1-5
+  fitFeedback      String   @default("TRUE_TO_SIZE") // RUNS_SMALL | TRUE_TO_SIZE | RUNS_LARGE
+  title            String
+  body             String
+  verifiedPurchase Boolean  @default(false)
+  createdAt        DateTime @default(now())
+
+  product          Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user             User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([productId])
+}
+
+model WishlistItem {
+  id        String   @id @default(cuid())
+  userId    String
+  productId String
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId])
+}
+
+model BackInStockAlert {
+  id        String         @id @default(cuid())
+  variantId String
+  email     String
+  notified  Boolean        @default(false)
+  createdAt DateTime       @default(now())
+
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, email])
+}
+
+model Lookbook {
+  id         String            @id @default(cuid())
+  title      String
+  slug       String            @unique
+  season     String            // e.g. "DROP 01 / CORE WEIGHT"
+  subtitle   String
+  imageUrl   String
+  isFeatured Boolean           @default(true)
+  createdAt  DateTime          @default(now())
+
+  hotspots   LookbookHotspot[]
+}
+
+model LookbookHotspot {
+  id         String   @id @default(cuid())
+  lookbookId String
+  productId  String
+  xPercent   Float    // 0-100 horizontal anchor
+  yPercent   Float    // 0-100 vertical anchor
+  label      String
+
+  lookbook   Lookbook @relation(fields: [lookbookId], references: [id], onDelete: Cascade)
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([lookbookId])
+}
+
+model NewsletterSubscriber {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  market    String   @default("GLOBAL") // GLOBAL | LK
+  createdAt DateTime @default(now())
+}
